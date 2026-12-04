@@ -60,6 +60,19 @@ export const SIM_POLICE = 16; // drawn light blue
 export const SIM_FLEEING = 32; // panicked flight, or backing off: a long bright trail
 export const SIM_GUARD = 64; // a reservist armed at an armoury (National Guard): drawn pale green
 
+/**
+ * How a person is dressed at near zoom. Presentation only: the worker fills it
+ * from fields the snapshot already reads (archetype, weapon, crew, outsider,
+ * sweep). It is not simulation state, and nothing in sim/ consults it.
+ * 0 civilian, 1 police, 2 SWAT, 3 reservist, 4 medic, 5 soldier (cordon or Ranger).
+ */
+export const DRESS_CIVILIAN = 0;
+export const DRESS_POLICE = 1;
+export const DRESS_SWAT = 2;
+export const DRESS_RESERVIST = 3;
+export const DRESS_MEDIC = 4;
+export const DRESS_SOLDIER = 5;
+
 /** Zombie kinds on the map. */
 export const ZOMBIE_HIDDEN = 0; // occupying or destroyed
 export const ZOMBIE_AWAKE = 1;
@@ -250,8 +263,10 @@ export interface FrameSnapshot {
   simXY: Float32Array;
   simKind: Uint8Array;
   simFlags: Uint8Array;
-  /** Per sim: heading in radians (which way a triangle points). */
+  /** Per sim: heading in radians (which way a triangle points, and which way a near-zoom figure faces). */
   simHeading: Float32Array;
+  /** Per sim: DRESS_* for the near-zoom sprite. 0 for anyone not outdoors. */
+  simRole: Uint8Array;
   /** Per sim: ticks until the bitten turn (0 for everyone else), for the amber ring's pulse. */
   simTurnIn: Float32Array;
   /** Everyone outdoors in a conversation, as pairs: sim id, and the id that names the conversation. */
@@ -261,6 +276,13 @@ export interface FrameSnapshot {
   /** Per zombie (indexed by id): x, y. */
   zombieXY: Float32Array;
   zombieKind: Uint8Array;
+  /**
+   * The sim this zombie was, or -1 for one that never was a person (patient zero).
+   * Presentation only, so near zoom can keep their clothes. Not simulation state.
+   */
+  zombieWas: Int32Array;
+  /** Per zombie: DRESS_* of that person, 0 if they had none. */
+  zombieRole: Uint8Array;
   /** Per car: x, y, heading. */
   carXYH: Float32Array;
   /** Per car: CAR_PARKED, CAR_DRIVING or CAR_ABANDONED. */
