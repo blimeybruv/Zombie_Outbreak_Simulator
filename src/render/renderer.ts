@@ -15,6 +15,7 @@ import { SHAPE_CHURCH, SHAPE_L, SHAPE_U } from '../worker/protocol';
 import { BUILDING_CALL_WAITING, TENT_STRIDE } from '../worker/protocol';
 import { BUILDING_CALL, BUILDING_CONTESTED, BUILDING_STAGE_MASK, BUILDING_STAGE_SHIFT, SIM_ARMED, SIM_FIGHTING, SIM_FLEEING, SIM_FROZEN, SIM_GUARD, SIM_HIDDEN, SIM_INFECTED, SIM_POLICE, SIM_PROMOTED, ZOMBIE_AWAKE, ZOMBIE_DORMANT, ZOMBIE_INTACT, CAR_ABANDONED, CAR_DRIVING, CAR_STATE_MASK, CAR_VAN, CAR_AMBULANCE, CAR_CRUISER, CAR_GONE, CAR_TRUCK, CAR_HMMWV, CHECKPOINT_STRIDE } from '../worker/protocol';
 import { Camera } from './camera';
+import { Dresser } from './dress';
 import { placeYards, type YardPiece } from './back-lots';
 import { addCivilianCar, civilianLivery, civilianStyle } from './civilian-cars';
 import { CorpseLayer } from './corpses';
@@ -398,6 +399,8 @@ export class Renderer {
   private dispatches: { building: number; start: number }[] = [];
   private sounds: { x: number; y: number; radius: number; shout: boolean; start: number }[] = [];
   private readonly interp = new Interpolator();
+  /** Clothing sprites at near zoom. Mid and far stay dots. */
+  private readonly dress = new Dresser();
   /** Where the outbreak began, pinged with a biohazard mark until ORIGIN_TICKS. */
   private origins: { x: number; y: number }[] = [];
   /** How a bitten survivor shows at near zoom: an amber ring, a pale amber dot, or not at all (?infected=). */
@@ -1714,6 +1717,13 @@ export class Renderer {
   }
 
   private drawAgents(g: CanvasRenderingContext2D, frame: FrameSnapshot, cam: Camera, dpr: number, wallMs: number): void {
+    // Near zoom only: a head, a shirt and leg ticks. Mid zoom keeps the dots below, unchanged.
+    // A local, so the dot path is not narrowed away from 'near' and stays as it was.
+    const zoom = cam.mode;
+    if (zoom === 'near') {
+      this.dress.draw(g, frame, cam, dpr, wallMs, this.interp.sim, this.interp.zombie, this.infectedStyle);
+      return;
+    }
     g.setTransform(1, 0, 0, 1, 0, 0);
     const size = Math.max(2.5, Math.min(6, cam.scale * 1.2)) * dpr;
     const half = size / 2;

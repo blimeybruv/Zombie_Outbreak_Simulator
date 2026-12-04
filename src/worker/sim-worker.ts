@@ -11,7 +11,7 @@ import { daylight, timeOfDay } from '../sim/derived';
 import { defaultScenario } from '../sim/scenario';
 import { createWorld } from '../sim/setup';
 import { fallen, livingInCity } from '../sim/fall';
-import type { SimEvent, World } from '../sim/state';
+import type { Sim, SimEvent, World } from '../sim/state';
 import { stageOf } from '../sim/systems/shared/common';
 import { modeOf } from '../sim/systems/people/panic';
 
@@ -35,6 +35,12 @@ import {
   SIM_POLICE,
   SIM_GUARD,
   SIM_PROMOTED,
+  DRESS_CIVILIAN,
+  DRESS_MEDIC,
+  DRESS_POLICE,
+  DRESS_RESERVIST,
+  DRESS_SOLDIER,
+  DRESS_SWAT,
   ZOMBIE_AWAKE,
   ZOMBIE_DORMANT,
   ZOMBIE_INTACT,
@@ -163,11 +169,26 @@ function mapSnapshot(w: World): MapSnapshot {
   };
 }
 
+/**
+ * Near-zoom dress, from fields the snapshot already reads. Soldiers from outside
+ * (the cordon, the Rangers), then an ambulance crew, then SWAT, then other police,
+ * then anyone with a rifle (a reservist). Everyone else wears their own clothes.
+ */
+function dressRole(s: Sim): number {
+  if (s.sweep || s.outsider) return DRESS_SOLDIER;
+  if (s.crew !== null) return DRESS_MEDIC;
+  if (s.archetype === 'police' && s.weapon === 'smg') return DRESS_SWAT;
+  if (s.archetype === 'police') return DRESS_POLICE;
+  if (s.archetype === 'reservist' || s.weapon === 'rifle') return DRESS_RESERVIST;
+  return DRESS_CIVILIAN;
+}
+
 function frameSnapshot(w: World): FrameSnapshot {
   const simXY = new Float32Array(w.sims.length * 2);
   const simKind = new Uint8Array(w.sims.length);
   const simFlags = new Uint8Array(w.sims.length);
   const simHeading = new Float32Array(w.sims.length);
+  const simRole = new Uint8Array(w.sims.length);
   const simTurnIn = new Float32Array(w.sims.length);
   const talk: number[] = [];
   const squad: number[] = [];
@@ -189,6 +210,7 @@ function frameSnapshot(w: World): FrameSnapshot {
       (s.archetype === 'police' ? SIM_POLICE : 0) |
       (s.weapon === 'rifle' ? SIM_GUARD : 0);
     simHeading[s.id] = s.heading;
+    simRole[s.id] = dressRole(s);
     if (s.condition === 'infected' && s.turnsAt !== null) simTurnIn[s.id] = Math.max(0, s.turnsAt - w.tick);
   }
   const zombieXY = new Float32Array(w.zombies.length * 2);
@@ -244,6 +266,7 @@ function frameSnapshot(w: World): FrameSnapshot {
     simKind,
     simFlags,
     simHeading,
+    simRole,
     simTurnIn,
     talk: new Int32Array(talk),
     squad: new Int32Array(squad),
@@ -466,7 +489,7 @@ scope.onmessage = (e) => {
     perf.snapshotMs = performance.now() - t0;
     f.perf = perf;
     perf = { steps: 0, stepMs: 0, worstStepMs: 0, collectMs: 0, snapshotMs: 0 };
-    scope.postMessage({ type: 'frame', frame: f }, [f.simXY.buffer, f.simKind.buffer, f.simFlags.buffer, f.simHeading.buffer, f.simTurnIn.buffer, f.talk.buffer, f.squad.buffer, f.zombieXY.buffer, f.zombieKind.buffer, f.carXYH.buffer, f.carState.buffer, f.fill.buffer, f.buildingFlags.buffer, f.rangers.buffer]);
+    scope.postMessage({ type: 'frame', frame: f }, [f.simXY.buffer, f.simKind.buffer, f.simFlags.buffer, f.simHeading.buffer, f.simRole.buffer, f.simTurnIn.buffer, f.talk.buffer, f.squad.buffer, f.zombieXY.buffer, f.zombieKind.buffer, f.carXYH.buffer, f.carState.buffer, f.fill.buffer, f.buildingFlags.buffer, f.rangers.buffer]);
     if (!ended && world.tick >= world.config.time.runLength) {
       ended = true;
       scope.postMessage({ type: 'ended', end: endSummary(world) });
