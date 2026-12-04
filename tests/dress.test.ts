@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentDotPx, dirOf, dressHash, dressIndices, figurePx } from '../src/render/dress';
+import { agentDotPx, DEAD_SKIN, dirOf, dressHash, dressIndices, figurePx, stainCount, stainPattern, zombieCloth } from '../src/render/dress';
 import { DRESS_CIVILIAN, DRESS_MEDIC, DRESS_POLICE, DRESS_RESERVIST, DRESS_SOLDIER, DRESS_SWAT } from '../src/worker/protocol';
 
 describe('agent size at near zoom', () => {
@@ -51,6 +51,28 @@ describe('clothing from the agent id', () => {
     expect(dressIndices(7, DRESS_POLICE).shirt).toBe(dressIndices(19, DRESS_POLICE).shirt);
     const faces = new Set([3, 7, 11, 19, 23].map((id) => dressIndices(id, DRESS_POLICE).skin));
     expect(faces.size).toBeGreaterThan(1);
+  });
+
+  it('dresses a zombie as the person they were, pallid, stained, and still bright', () => {
+    const living = dressIndices(42, DRESS_POLICE);
+    const dead = zombieCloth(42, DRESS_POLICE, 1);
+    const civilian = zombieCloth(42, DRESS_CIVILIAN, 1);
+    expect(dressIndices(42, DRESS_POLICE).shirt).toBe(living.shirt);
+    expect(dead.shirt).not.toBe(civilian.shirt);
+    expect(DEAD_SKIN as readonly string[]).toContain(dead.skin);
+    expect((DEAD_SKIN as readonly string[]).includes(zombieCloth(42, DRESS_CIVILIAN, 1).skin)).toBe(true);
+    const skins = new Set([1, 2, 3, 4, 5, 9, 12, 18].map((id) => zombieCloth(id, DRESS_CIVILIAN, 1).skin));
+    expect(skins.size).toBeGreaterThan(1);
+    const [r, g, b] = dead.shirt.match(/\d+/g)!.map(Number);
+    const lum = (r! + g! + b!) / 3;
+    expect(lum).toBeGreaterThan(150);
+    expect(b!).toBeGreaterThan(r!);
+    for (const id of [1, 7, 19, 40]) {
+      const n = stainCount(stainPattern(id));
+      expect(n === 1 || n === 2).toBe(true);
+      expect(zombieCloth(id, DRESS_CIVILIAN, 1).stain).toBe(stainPattern(id));
+    }
+    expect(zombieCloth(42, DRESS_CIVILIAN, 2).shirt).not.toBe(dead.shirt);
   });
 
   it('buckets a heading into eight directions, wrapping the circle', () => {

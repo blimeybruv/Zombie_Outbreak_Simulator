@@ -276,6 +276,13 @@ export interface FrameSnapshot {
   /** Per zombie (indexed by id): x, y. */
   zombieXY: Float32Array;
   zombieKind: Uint8Array;
+  /**
+   * The sim this zombie was, or -1 for one that never was a person (patient zero).
+   * Presentation only, so near zoom can keep their clothes. Not simulation state.
+   */
+  zombieWas: Int32Array;
+  /** Per zombie: DRESS_* of that person, 0 if they had none. */
+  zombieRole: Uint8Array;
   /** Per car: x, y, heading. */
   carXYH: Float32Array;
   /** Per car: CAR_PARKED, CAR_DRIVING or CAR_ABANDONED. */

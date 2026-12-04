@@ -215,11 +215,19 @@ function frameSnapshot(w: World): FrameSnapshot {
   }
   const zombieXY = new Float32Array(w.zombies.length * 2);
   const zombieKind = new Uint8Array(w.zombies.length);
+  const zombieWas = new Int32Array(w.zombies.length);
+  const zombieRole = new Uint8Array(w.zombies.length);
+  zombieWas.fill(-1);
   for (const z of w.zombies) {
     if (z.state === 'occupying' || z.state === 'destroyed') continue;
     zombieXY[z.id * 2] = z.x;
     zombieXY[z.id * 2 + 1] = z.y;
     zombieKind[z.id] = z.state === 'dormant' ? ZOMBIE_DORMANT : z.intact ? ZOMBIE_INTACT : ZOMBIE_AWAKE;
+    if (z.wasSim !== null) {
+      zombieWas[z.id] = z.wasSim;
+      const former = w.sims[z.wasSim];
+      if (former) zombieRole[z.id] = dressRole(former);
+    }
   }
   // The rescue's truck on its way in or out is drawn as one more van after the real cars.
   const drive = truckOnRoad(w);
@@ -272,6 +280,8 @@ function frameSnapshot(w: World): FrameSnapshot {
     squad: new Int32Array(squad),
     zombieXY,
     zombieKind,
+    zombieWas,
+    zombieRole,
     carXYH,
     carState,
     fill,
@@ -489,7 +499,7 @@ scope.onmessage = (e) => {
     perf.snapshotMs = performance.now() - t0;
     f.perf = perf;
     perf = { steps: 0, stepMs: 0, worstStepMs: 0, collectMs: 0, snapshotMs: 0 };
-    scope.postMessage({ type: 'frame', frame: f }, [f.simXY.buffer, f.simKind.buffer, f.simFlags.buffer, f.simHeading.buffer, f.simRole.buffer, f.simTurnIn.buffer, f.talk.buffer, f.squad.buffer, f.zombieXY.buffer, f.zombieKind.buffer, f.carXYH.buffer, f.carState.buffer, f.fill.buffer, f.buildingFlags.buffer, f.rangers.buffer]);
+    scope.postMessage({ type: 'frame', frame: f }, [f.simXY.buffer, f.simKind.buffer, f.simFlags.buffer, f.simHeading.buffer, f.simRole.buffer, f.simTurnIn.buffer, f.talk.buffer, f.squad.buffer, f.zombieXY.buffer, f.zombieKind.buffer, f.zombieWas.buffer, f.zombieRole.buffer, f.carXYH.buffer, f.carState.buffer, f.fill.buffer, f.buildingFlags.buffer, f.rangers.buffer]);
     if (!ended && world.tick >= world.config.time.runLength) {
       ended = true;
       scope.postMessage({ type: 'ended', end: endSummary(world) });

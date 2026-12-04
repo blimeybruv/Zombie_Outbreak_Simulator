@@ -12,8 +12,12 @@
 //
 // Colours come from a hash of the agent id. Nothing here draws from the run's
 // RNG or writes simulation state. Uniforms replace the shirt, the trousers and
-// the hat; skin and hair stay the person's own. A zombie keeps a hashed outfit,
-// washed toward the red it already wears.
+// the hat; skin and hair stay the person's own.
+//
+// A zombie is a different figure. It keeps the outfit of the person it was
+// (that id, and their uniform if they had one), desaturated but still bright,
+// with pallid or grey-green skin, one or two dark-red stains, and both arms
+// reaching forward. The red ring is the cue it already had.
 
 import type { FrameSnapshot } from '../worker/protocol';
 import {
@@ -67,6 +71,10 @@ export function dirOf(heading: number): number {
 const SKIN = [
   '#6b3a22', '#8d5524', '#a86b45', '#c48a62', '#d9a066', '#e0ac69', '#f1c27d', '#ffd8b8',
 ] as const;
+/** The dead, not the living palette: pallid, or a grey-green. Bright enough to read. */
+export const DEAD_SKIN = ['#d8dcc8', '#c5cebc', '#b7c6b2', '#e4e0d4', '#c9d0c4', '#ece8dc'] as const;
+/** A stain or a tear on the torso. Dark red, not the bright cue ring. */
+const STAIN = '#8a2a34';
 const HAIR = [
   '#1a1816', '#3b2a22', '#6b4423', '#8d6b45', '#c4a36a', '#8f3d2a', '#8e9196', '#d5d0c8',
 ] as const;
@@ -121,6 +129,20 @@ export interface DressIndices {
   hatC: number;
 }
 
+/**
+ * Which stains a zombie wears, from its id. 0 is the living. Otherwise one or
+ * two marks, in one of four places, so the stamp cache stays small.
+ */
+export function stainPattern(id: number): number {
+  const h = dressHash(id);
+  return 1 + ((h >>> 28) & 1) + ((h >>> 26) & 3) * 2;
+}
+
+/** How many marks `stainPattern` asked for. */
+export function stainCount(pattern: number): number {
+  return pattern === 0 ? 0 : 1 + ((pattern - 1) & 1);
+}
+
 /** Civilian clothes from the id, or a uniform when the snapshot says so. Skin and hair are always the person's. */
 export function dressIndices(id: number, role: number): DressIndices {
   const h = dressHash(id);
@@ -153,6 +175,7 @@ interface StampParts {
   zombie: number;
   weapon: number;
   pale: number;
+  stain: number;
 }
 
 /** Mixed radix, so each part has its own place. Stays under 2^53. */
@@ -168,7 +191,8 @@ function stampKey(p: StampParts): number {
   k += p.hatC * m; m *= 16;
   k += p.zombie * m; m *= 4;
   k += p.weapon * m; m *= 2;
-  k += p.pale * m;
+  k += p.pale * m; m *= 2;
+  k += p.stain * m;
   return k;
 }
 
@@ -177,13 +201,20 @@ function parseHex(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+/** `#rrggbb` or the `rgb()` this file writes. */
+function parseColor(c: string): [number, number, number] {
+  if (c.startsWith('#')) return parseHex(c);
+  const m = c.match(/\d+/g);
+  return [Number(m?.[0] ?? 0), Number(m?.[1] ?? 0), Number(m?.[2] ?? 0)];
+}
+
 function rgb(r: number, g: number, b: number): string {
   return `rgb(${r | 0},${g | 0},${b | 0})`;
 }
 
 /** Pull saturation toward grey, then toward `to`. `dark` mixes toward black after that. */
 function tint(hex: string, to: readonly [number, number, number], sat: number, mix: number, dark: number): string {
-  const [r, g, b] = parseHex(hex);
+  const [r, g, b] = parseColor(hex);
   const l = (r + g + b) / 3;
   let dr = l + (r - l) * sat;
   let dg = l + (g - l) * sat;
@@ -198,13 +229,13 @@ function tint(hex: string, to: readonly [number, number, number], sat: number, m
 }
 
 function darken(hex: string, t: number): string {
-  const [r, g, b] = parseHex(hex);
+  const [r, g, b] = parseColor(hex);
   return rgb(r * (1 - t), g * (1 - t), b * (1 - t));
 }
 
 /** Trousers are darker than a shirt, and still light enough that a one-pixel tick shows on the ground. */
 function lift(hex: string, minL: number): string {
-  const [r, g, b] = parseHex(hex);
+  const [r, g, b] = parseColor(hex);
   const l = (r + g + b) / 3;
   if (l >= minL) return hex;
   const s = minL / (l || 1);
@@ -221,33 +252,47 @@ interface Resolved {
   /** The zombie's own colour, stroked on the head. Null for the living. */
   cue: string | null;
   cross: boolean;
+  /** 0 for the living. Otherwise `stainPattern`. */
+  stain: number;
+  /** Arms out in front, and a shambling step. */
+  reaching: boolean;
 }
 
-const ZTINT = [
+/** A hint of the cue in the cloth, then held up so a zombie is not dimmer than the street. */
+const ZWASH = [
   null,
-  { to: P.ZOMBIE_RGB, sat: 0.45, mix: 0.5, dark: 0, cue: P.ZOMBIE },
-  { to: [106, 35, 40] as const, sat: 0.3, mix: 0.7, dark: 0.28, cue: P.ZOMBIE_DORMANT },
-  { to: [212, 154, 158] as const, sat: 0.82, mix: 0.34, dark: 0, cue: P.ZOMBIE_INTACT },
+  { to: P.ZOMBIE_RGB, sat: 0.32, mix: 0.16, cloth: 168, cue: P.ZOMBIE },
+  { to: [106, 35, 40] as const, sat: 0.3, mix: 0.2, cloth: 158, cue: P.ZOMBIE_DORMANT },
+  { to: [212, 154, 158] as const, sat: 0.5, mix: 0.1, cloth: 178, cue: P.ZOMBIE_INTACT },
 ] as const;
 
-function resolve(ix: DressIndices, zombie: number, pale: boolean): Resolved {
+function resolve(ix: DressIndices, zombie: number, pale: boolean, stain: number): Resolved {
   let shirt: string = SHIRTS[ix.shirt]!;
   let pants: string = PANTS[ix.pants]!;
   let hair: string = HAIR[ix.hair]!;
   let skin: string = SKIN[ix.skin]!;
   let hat: string = HATS[ix.hatC]!;
   if (pale) shirt = tint(shirt, parseHex(P.INFECTED_PALE), 0.4, 0.82, 0);
-  const z = ZTINT[zombie];
+  const z = ZWASH[zombie];
   if (z) {
-    shirt = tint(shirt, z.to, z.sat, z.mix, z.dark);
-    pants = tint(pants, z.to, z.sat, z.mix, z.dark);
-    hair = tint(hair, z.to, z.sat, z.mix, z.dark);
-    skin = tint(skin, z.to, z.sat, z.mix, z.dark);
-    hat = tint(hat, z.to, z.sat, z.mix, z.dark);
-  }
-  // Dormant dead stay dim. Everyone else needs the ticks to clear the ground.
-  if (zombie !== 2) pants = lift(pants, 108);
-  return { shirt, pants, hair, skin, hat, hatKind: ix.hat, cue: z ? z.cue : null, cross: ix.shirt === SHIRT_MEDIC && zombie === 0 };
+    // The outfit they died in, washed out, still bright. Skin is the dead palette.
+    shirt = lift(tint(shirt, z.to, z.sat, z.mix, 0), z.cloth);
+    pants = lift(tint(pants, z.to, z.sat, z.mix, 0), 120);
+    hair = lift(tint(hair, [150, 154, 142], 0.22, 0.65, 0), 88);
+    hat = lift(tint(hat, z.to, z.sat, z.mix, 0), 130);
+    skin = DEAD_SKIN[ix.skin % DEAD_SKIN.length]!;
+  } else pants = lift(pants, 108);
+  return {
+    shirt, pants, hair, skin, hat, hatKind: ix.hat, cue: z ? z.cue : null,
+    cross: ix.shirt === SHIRT_MEDIC, stain: z ? stain : 0, reaching: !!z,
+  };
+}
+
+/** The near-zoom zombie, for tests: faded outfit, dead skin, stains. `kind` is 1 awake, 2 dormant, 3 intact. */
+export function zombieCloth(id: number, role: number, kind: number): { shirt: string; skin: string; stain: number } {
+  const ix = dressIndices(id, role);
+  const look = resolve(ix, kind, false, stainPattern(id));
+  return { shirt: look.shirt, skin: look.skin, stain: look.stain };
 }
 
 /** One figure, facing +x in local space, inside a stamp of side `s`. */
@@ -264,16 +309,18 @@ function paint(g: CanvasRenderingContext2D, s: number, dir: number, look: Resolv
 
   if (legs > 0) {
     g.fillStyle = look.pants;
-    // Kept inside the stamp: the forward tick and the one trailing it.
-    const back = s * 0.26;
-    const spread = s * 0.13;
-    const len = Math.max(2, s * 0.15);
+    // Kept inside the stamp. A zombie shambles: one tick trails and sits wider.
+    const back = s * 0.22;
+    const spread = s * (look.reaching ? 0.16 : 0.13);
+    const len = Math.max(1.8, s * 0.12);
     const thick = Math.max(1.4, s * 0.09);
-    const step = s * 0.05;
+    const step = s * 0.04;
     const lead = legs === 1 ? step : -step;
     const trail = legs === 1 ? -step : step;
+    const drag = look.reaching ? s * 0.05 : 0;
+    const sway = look.reaching ? s * 0.04 : 0;
     g.fillRect(-back - lead - len, -spread - thick / 2, len, thick);
-    g.fillRect(-back - trail - len, spread - thick / 2, len, thick);
+    g.fillRect(-back - trail - len - drag, spread + sway - thick / 2, len * (look.reaching ? 0.62 : 1), thick);
   }
 
   g.fillStyle = look.shirt;
@@ -285,13 +332,35 @@ function paint(g: CanvasRenderingContext2D, s: number, dir: number, look: Resolv
   g.stroke();
 
   if (look.cross) {
-    g.fillStyle = P.AMBULANCE_MARK;
+    // A zombie medic keeps the cross, faded, so it is not another stain.
+    g.fillStyle = look.reaching ? '#b08986' : P.AMBULANCE_MARK;
     const arm = Math.max(1, s * 0.045);
     const len = Math.max(2.2, s * 0.13);
     g.fillRect(-s * 0.02 - len / 2, -arm / 2, len, arm);
     g.fillRect(-s * 0.02 - arm / 2, -len / 2, arm, len);
   }
-
+  if (look.stain > 0) {
+    g.fillStyle = STAIN;
+    const places: ReadonlyArray<readonly [number, number]> = [
+      [-s * 0.08, -s * 0.1],
+      [s * 0.05, s * 0.08],
+      [-s * 0.01, s * 0.05],
+      [s * 0.07, -s * 0.02],
+    ];
+    const slot = ((look.stain - 1) >> 1) & 3;
+    const mark = (px: number, py: number, tear: boolean) => {
+      const w = Math.max(1.4, s * 0.07);
+      const h = Math.max(1.2, s * 0.05);
+      g.fillRect(px, py, w, h);
+      if (tear) g.fillRect(px + w * 0.2, py - h * 0.7, Math.max(1, w * 0.35), h * 1.6);
+    };
+    const [ax, ay] = places[slot]!;
+    mark(ax - s * 0.02, ay, false);
+    if (stainCount(look.stain) > 1) {
+      const [bx, by] = places[(slot + 2) & 3]!;
+      mark(bx, by, true);
+    }
+  }
   g.fillStyle = look.hatKind === 0 ? look.hair : look.hat;
   g.beginPath();
   g.arc(hx, 0, headR, 0, Math.PI * 2);
@@ -321,6 +390,19 @@ function paint(g: CanvasRenderingContext2D, s: number, dir: number, look: Resolv
     g.beginPath();
     g.arc(hx, 0, headR + g.lineWidth * 0.6, 0, Math.PI * 2);
     g.stroke();
+  }
+  if (look.reaching) {
+    // Two short ticks ahead of the red ring, uneven, so the silhouette is not a walker.
+    // After the ring, or the stroke covers them.
+    g.fillStyle = look.skin;
+    const thick = Math.max(1.5, s * 0.08);
+    const y0 = s * 0.12;
+    const x0 = hx + headR * 0.85;
+    const room = s / 2 - 0.4 - x0;
+    const long = Math.max(1.8, Math.min(s * 0.18, room));
+    const short = Math.max(1.3, long * 0.62);
+    g.fillRect(x0, -y0 - thick / 2, long, thick);
+    g.fillRect(x0 + s * 0.02, y0 - thick / 2, short, thick);
   }
   if (weapon) {
     g.fillStyle = '#14181e';
@@ -436,7 +518,12 @@ export class Dresser {
       const heading = this.zombieHeading(i, x, y, moving);
       const legs = moving ? ((beat + i) & 1) + 1 : 0;
       const zombie = kind === ZOMBIE_DORMANT ? 2 : kind === ZOMBIE_INTACT ? 3 : 1;
-      this.blit(g, atlas, span, cx, cy, i, DRESS_CIVILIAN, dirOf(heading), legs, zombie, 0, 0, 1);
+      const was = frame.zombieWas[i] ?? -1;
+      const clothId = was >= 0 ? was : i;
+      this.blit(
+        g, atlas, span, cx, cy, clothId, frame.zombieRole[i] ?? DRESS_CIVILIAN, dirOf(heading), legs, zombie, 0, 0, 1,
+        stainPattern(clothId),
+      );
     }
 
     const k = frame.simKind;
@@ -461,7 +548,7 @@ export class Dresser {
         const scale = promoted ? 1.12 : 1;
         this.blit(
           g, atlas, span, cx, cy, i, role[i] ?? DRESS_CIVILIAN, dirOf(hd[i]!), legs, 0,
-          f[i]! & SIM_ARMED ? 1 : 0, pale && f[i]! & SIM_INFECTED ? 1 : 0, scale,
+          f[i]! & SIM_ARMED ? 1 : 0, pale && f[i]! & SIM_INFECTED ? 1 : 0, scale, 0,
         );
       }
     };
@@ -522,13 +609,14 @@ export class Dresser {
     weapon: number,
     pale: number,
     scale: number,
+    stain: number,
   ): void {
     const ix = dressIndices(id, role);
     const key = stampKey({
       dir, legs, shirt: ix.shirt, pants: ix.pants, hair: ix.hair, skin: ix.skin,
-      hat: ix.hat, hatC: ix.hatC, zombie, weapon, pale,
+      hat: ix.hat, hatC: ix.hatC, zombie, weapon, pale, stain,
     });
-    const rec = atlas.stamp(key, (sg) => paint(sg, span, dir, resolve(ix, zombie, pale === 1), legs, weapon === 1));
+    const rec = atlas.stamp(key, (sg) => paint(sg, span, dir, resolve(ix, zombie, pale === 1, stain), legs, weapon === 1));
     const dest = span * scale;
     g.drawImage(atlas.canvas, rec.x, rec.y, span, span, cx - dest / 2, cy - dest / 2, dest, dest);
     if (scale > 1) {
